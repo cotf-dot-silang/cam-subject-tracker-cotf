@@ -268,33 +268,21 @@ QRectF Framing::crop(QSize source, double zoom, bool enabled, TrackingClock::tim
         const QRectF area = framingArea->normalized().intersected(QRectF(0,0,1,1));
         if (!area.isEmpty()) {
             constexpr double outputAspect = 16.0 / 9.0;
-            const double sourceWidth = static_cast<double>(source.width());
-            const double sourceHeight = static_cast<double>(source.height());
-            const QRectF areaPixels(area.left()*sourceWidth, area.top()*sourceHeight,
-                                    area.width()*sourceWidth, area.height()*sourceHeight);
-            const double maxWidth = std::min(areaPixels.width(),
-                areaPixels.height() * outputAspect);
-            const double cropWidth = std::clamp(scale_ * sourceWidth,
-                std::min(0.05 * sourceWidth, maxWidth), maxWidth);
-            const double cropHeight = cropWidth / outputAspect;
+            const double geometricMaxWidth = std::min(area.width(),
+                area.height() * static_cast<double>(source.height()) /
+                static_cast<double>(source.width()) * outputAspect);
+            // Keep a tiny inward margin so pixel-space rounding cannot put an
+            // edge fractionally outside the selected QRectF area.
+            const double maxWidth = std::max(0.0, geometricMaxWidth - 1e-9);
+            const double cropWidth = std::clamp(scale_, std::min(0.05,maxWidth), maxWidth);
+            const double cropHeight = cropWidth * static_cast<double>(source.width()) /
+                static_cast<double>(source.height()) / outputAspect;
             const double halfW = cropWidth / 2.0;
             const double halfH = cropHeight / 2.0;
-
-            // Do the final bounds calculations in source pixels. Converting a
-            // normalized left edge back to pixels can round just outside the
-            // selected area (for example, 0.20 * 1920), causing QRectF::contains
-            // to reject an otherwise valid crop.
-            const double centerX = std::clamp(x_ * sourceWidth,
-                areaPixels.left()+halfW, areaPixels.right()-halfW);
-            const double centerY = std::clamp(y_ * sourceHeight,
-                areaPixels.top()+halfH, areaPixels.bottom()-halfH);
-            const double left = std::clamp(centerX-halfW, areaPixels.left(),
-                                           areaPixels.right()-cropWidth);
-            const double top = std::clamp(centerY-halfH, areaPixels.top(),
-                                          areaPixels.bottom()-cropHeight);
-            const double right = std::min(left+cropWidth, areaPixels.right());
-            const double bottom = std::min(top+cropHeight, areaPixels.bottom());
-            return {left, top, right-left, bottom-top};
+            const double centerX = std::clamp(x_, area.left()+halfW, area.right()-halfW);
+            const double centerY = std::clamp(y_, area.top()+halfH, area.bottom()-halfH);
+            return {(centerX-halfW)*source.width(), (centerY-halfH)*source.height(),
+                    cropWidth*source.width(), cropHeight*source.height()};
         }
     }
     const double scale = std::clamp(scale_, 0.5, 1.0);
