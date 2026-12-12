@@ -1,0 +1,30 @@
+# Build tools, local builds, and generated packages
+/.build-tools/
+/out/
+/build/
+/cmake-build-*/
+/CMakeCache.txt
+/CMakeFiles/
+/aqtinstall.log
+/*.7z
+/*.zip
+/*.msi
+/*.wixpdb
+*.onnx
+
+# Local IDE and Python settings
+/.vs/
+/CMakeUserPresets.json
+*.user
+__pycache__/
+*.pyc
+
+# Local environment and signing files
+*.pfx
+*.pem
+.env
+.env.*
+!.env.example
+
+# Local project planning
+/Cam_Subject_Tracker_Build_Plan.md
