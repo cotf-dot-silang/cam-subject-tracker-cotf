@@ -70,6 +70,7 @@ CameraInput::CameraInput(Startup startup, QObject* parent, QString helper) :
     if (!testing_ && file.open(QIODevice::ReadOnly)) {
         auto o=QJsonDocument::fromJson(file.readAll()).object();
         if (o["schema"].toInt()==1) {
+            calibrations_=o["captureCalibration"].toObject();
             readSettings(o);
             active_=o["active"].toBool() && !link_.isEmpty(); auto_=o["reconnect"].toBool(true);
             profiles_=o["profiles"].toObject();
@@ -116,6 +117,7 @@ void CameraInput::save() {
         auto settings=inputSettings();
         settings["schema"]=1;
         settings["active"]=active_;
+        settings["captureCalibration"]=calibrations_;
         settings["profiles"]=profiles_;
         settings["profileName"]=profileName_;
         f.write(QJsonDocument(settings).toJson());
@@ -141,11 +143,47 @@ void CameraInput::closeWorker() {
     if (old->state()==QProcess::NotRunning) old->deleteLater();
     else connect(old,&QProcess::finished,old,&QObject::deleteLater);
 }
+QString CameraInput::captureKey() const {
+    return QString::number(captureWidth_)+"x"+QString::number(captureHeight_);
+}
+
+QVariantMap CameraInput::calibration() const {
+    return calibrations_.value(link_).toObject().value(captureKey()).toObject().toVariantMap();
+}
+
+void CameraInput::previewCapture(bool enabled) {
+    previewCapture_=enabled && live_;
+    writeControls();
+}
+
+void CameraInput::applyCalibration(int x, int y, int width, int height, bool unlocked) {
+    if (!live_ || !previewCapture_) return;
+    auto device=calibrations_.value(link_).toObject();
+    if (!width && !height) {
+        device.remove(captureKey());
+    } else {
+        if (x<0 || y<0 || width<64 || height<36 ||
+            width>captureWidth_-x || height>captureHeight_-y ||
+            (!unlocked && width*9!=height*16)) return;
+        device.insert(captureKey(),QJsonObject{{"x",x},{"y",y},{"width",width},
+                                              {"height",height},{"unlocked",unlocked}});
+    }
+    calibrations_.insert(link_,device);
+    previewCapture_=false;
+    recoveryLock_={};
+    shotMode_.clear();
+    clearTracking();
+    save();
+    writeControls();
+    emit changed();
+}
+
 void CameraInput::writeControls() {
     if (!controls_.isValid()) return;
     QSaveFile file(controls_.filePath("tracking.json"));
     if (!file.open(QIODevice::WriteOnly)) return;
     file.write(QJsonDocument(QJsonObject{{"revision",++revision_},{"selection",selection_},
+        {"captureCalibration",calibrations_.value(link_).toObject()},{"previewCapture",previewCapture_},
         {"enabled",tracking_},{"zoom",maxZoom_},{"movementThreshold",movementThreshold_},{"centerSubject",centerSubject_},
         {"picking",picking_},{"zoneEditing",editingZone_},{"framingEditing",editingFraming_},{"stageZone",cst::encodeRect(stageZone_)},
         {"framingArea",cst::encodeRect(framingArea_)},
@@ -253,6 +291,7 @@ void CameraInput::schedule() {
 }
 void CameraInput::start() {
     if (!active_ || worker_) return;
+    captureWidth_=captureHeight_=0; previewCapture_=false;
     lastError_.clear(); live_=false; status_="Opening preferred camera"; health_.restart();
     writeControls();
     auto* p=new QProcess(this); worker_=p;
@@ -262,6 +301,8 @@ void CameraInput::start() {
             if (o.contains("modes")) { modes_=o["modes"].toArray().toVariantList(); emit changed(); }
             if (o.contains("error")) lastError_=o["error"].toString();
             if (o.contains("frames")) {
+                captureWidth_=o["captureWidth"].toInt();
+                captureHeight_=o["captureHeight"].toInt();
                 health_.restart(); attempts_=0;
                 if (!live_) { live_=true; status_="Camera live"; emit changed(); }
                 pickerReady_=o["picking"].toBool();
