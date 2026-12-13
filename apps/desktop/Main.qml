@@ -17,7 +17,7 @@ Window {
     title: "Cam Subject Tracker"
 
     readonly property var colors: Palettes.get(appearance.theme)
-    readonly property bool fullPreview: cameraInput.picking || cameraInput.editingZone
+    readonly property bool fullPreview: cameraInput.picking || cameraInput.editingZone || cameraInput.editingFraming
     readonly property bool directorReady: monitor.live && cameraInput.active
     readonly property string liveVideoHint: "Start the camera and wait for live video."
     readonly property bool updateAvailable: updates.state === UpdateState.Available
@@ -320,6 +320,257 @@ Window {
                 Action { text: "Reset"; onClicked: cameraInput.resetVideoQuality() }
                 Item { Layout.fillWidth: true }
                 Action { text: "Done"; tone: "primary"; onClicked: qualityPopup.close() }
+            }
+        }
+    }
+
+    FormPopup {
+        id: calibrationPopup
+        width: Math.min(990,studio.width-24)
+        height: Math.min(820,studio.height-24)
+        property int sw: 1920
+        property int sh: 1080
+        property bool free: false
+        property rect box: Qt.rect(0,0,1920,1080)
+        readonly property var values: [box.x,box.y,sw-box.x-box.width,sh-box.y-box.height,box.width,box.height]
+        readonly property real pixelScale: Math.min(raw.width/sw,raw.height/sh)
+        readonly property real ox: (raw.width-sw*pixelScale)/2
+        readonly property real oy: (raw.height-sh*pixelScale)/2
+        onAboutToShow: {
+            sw = cameraInput.captureWidth
+            sh = cameraInput.captureHeight
+            const p = cameraInput.calibration
+            free = false
+            fitFrame()
+            if (p.x >= 0 && p.y >= 0 && p.width >= 64 && p.height >= 36 &&
+                p.x+p.width <= sw && p.y+p.height <= sh && (p.unlocked || p.width*9 === p.height*16)) {
+                free = !!p.unlocked
+                box = Qt.rect(p.x,p.y,p.width,p.height)
+            }
+            cameraInput.previewCapture(true)
+        }
+        onClosed: cameraInput.previewCapture(false)
+        Connections {
+            target: cameraInput
+            function onChanged() {
+                if (calibrationPopup.visible && (cameraInput.captureWidth !== calibrationPopup.sw ||
+                    cameraInput.captureHeight !== calibrationPopup.sh)) calibrationPopup.close()
+            }
+        }
+        function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, Math.round(n))) }
+        function fitFrame() {
+            const k = Math.floor(Math.min(sw / 16, sh / 9))
+            box = Qt.rect(Math.floor((sw-16*k)/2), Math.floor((sh-9*k)/2), 16*k, 9*k)
+        }
+        // Handle signs select the moving sides. Anchor the opposite edge or corner.
+        function resizeBox(b, hx, hy, dx, dy) {
+            const maxW = hx < 0 ? b.x+b.width : hx > 0 ? sw-b.x : sw
+            const maxH = hy < 0 ? b.y+b.height : hy > 0 ? sh-b.y : sh
+            let w = b.width+hx*dx, h = b.height+hy*dy
+            if (free) {
+                w = clamp(w,64,maxW)
+                h = clamp(h,36,maxH)
+            } else {
+                const scale = !hx ? h/9 : !hy ? w/16 : (16*w+9*h)/337
+                const k = clamp(scale,4,Math.floor(Math.min(maxW/16,maxH/9)))
+                w = k*16
+                h = k*9
+            }
+            const x = b.x+(b.width-w)*(1-hx)/2
+            const y = b.y+(b.height-h)*(1-hy)/2
+            box = Qt.rect(clamp(x,0,sw-w),clamp(y,0,sh-h),w,h)
+        }
+        function enterValue(i, n) {
+            const b = box
+            // Numeric margins have priority over the opposite edge when snapping.
+            if (!free && i < 4) {
+                const horizontal = i === 0 || i === 2
+                const margin = clamp(n,0,horizontal ? sw-64 : sh-36)
+                const maximum = Math.floor(Math.min((sw-(horizontal ? margin : 0))/16,
+                                                     (sh-(horizontal ? 0 : margin))/9))
+                const k = clamp(b.width/16+(values[i]-margin)/(horizontal ? 16 : 9),4,maximum)
+                const x = horizontal ? (i === 0 ? margin : sw-margin-16*k) : clamp(b.x+(b.width-16*k)/2,0,sw-16*k)
+                const y = !horizontal ? (i === 1 ? margin : sh-margin-9*k) : clamp(b.y+(b.height-9*k)/2,0,sh-9*k)
+                box = Qt.rect(x,y,16*k,9*k)
+                return
+            }
+            const delta = n-values[i]
+            if (i === 0 || i === 2 || i === 4)
+                resizeBox(b,i === 0 ? -1 : 1,0,i === 2 ? -delta : delta,0)
+            else
+                resizeBox(b,0,i === 1 ? -1 : 1,0,i === 3 ? -delta : delta)
+        }
+        contentItem: ColumnLayout {
+            spacing: 8
+            RowLayout {
+                Heading { text: "Capture Calibration"; Layout.fillWidth: true }
+                Detail { text: calibrationPopup.sw+" × "+calibrationPopup.sh+" px" }
+            }
+            Item {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                OutputMonitor {
+                    id: raw
+                    selectionPreview: true
+                    visible: calibrationPopup.visible
+                    anchors.centerIn: parent
+                    width: Math.min(parent.width,parent.height*16/9)
+                    height: width*9/16
+                }
+                Detail { anchors.centerIn: parent; visible: !raw.live; text: "Opening camera preview…" }
+                Item {
+                    anchors.fill: raw
+                    visible: raw.live
+                    clip: true
+                    Rectangle {
+                        id: cropOutline
+                        x: calibrationPopup.ox+calibrationPopup.box.x*calibrationPopup.pixelScale
+                        y: calibrationPopup.oy+calibrationPopup.box.y*calibrationPopup.pixelScale
+                        width: calibrationPopup.box.width*calibrationPopup.pixelScale
+                        height: calibrationPopup.box.height*calibrationPopup.pixelScale
+                        color: "transparent"
+                        border.width: 2
+                        border.color: studio.colors.accent
+                        Rectangle { anchors.bottom: parent.top; x: -parent.x; width: raw.width; height: raw.height; color: "#90000000" }
+                        Rectangle { anchors.top: parent.bottom; x: -parent.x; width: raw.width; height: raw.height; color: "#90000000" }
+                        Rectangle { anchors.right: parent.left; width: raw.width; height: parent.height; color: "#90000000" }
+                        Rectangle { anchors.left: parent.right; width: raw.width; height: parent.height; color: "#90000000" }
+                        Repeater {
+                            model: 9
+                            Rectangle {
+                                required property int index
+                                width: 9
+                                height: 9
+                                visible: index !== 4
+                                color: "white"
+                                x: (index%3)*cropOutline.width/2-4
+                                y: Math.floor(index/3)*cropOutline.height/2-4
+                            }
+                        }
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        preventStealing: true
+                        hoverEnabled: true
+                        property point origin
+                        property rect initial
+                        property int hx: 0
+                        property int hy: 0
+                        property bool inside: false
+                        cursorShape: !inside ? Qt.ArrowCursor : hx && hy ?
+                            (hx === hy ? Qt.SizeFDiagCursor : Qt.SizeBDiagCursor) :
+                            hx ? Qt.SizeHorCursor : hy ? Qt.SizeVerCursor : Qt.SizeAllCursor
+                        function locate(mx,my) {
+                            const x = mx-cropOutline.x, y = my-cropOutline.y
+                            const w = cropOutline.width, h = cropOutline.height
+                            inside = x >= -8 && x <= w+8 && y >= -8 && y <= h+8
+                            hx = x <= Math.min(8,w/3) ? -1 : x >= w-Math.min(8,w/3) ? 1 : 0
+                            hy = y <= Math.min(8,h/3) ? -1 : y >= h-Math.min(8,h/3) ? 1 : 0
+                        }
+                        onPressed: mouse => {
+                            locate(mouse.x,mouse.y)
+                            origin = Qt.point(mouse.x,mouse.y)
+                            initial = calibrationPopup.box
+                        }
+                        onPositionChanged: mouse => {
+                            if (!pressed) { locate(mouse.x,mouse.y); return }
+                            if (!inside) return
+                            const p = calibrationPopup
+                            const dx = (mouse.x-origin.x)/p.pixelScale, dy = (mouse.y-origin.y)/p.pixelScale
+                            if (hx || hy) p.resizeBox(initial,hx,hy,dx,dy)
+                            else p.box = Qt.rect(p.clamp(initial.x+dx,0,p.sw-initial.width),
+                                                 p.clamp(initial.y+dy,0,p.sh-initial.height),initial.width,initial.height)
+                        }
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Rectangle {
+                    Layout.preferredWidth: calibrationPopup.width < 650 ? 125 : 210
+                    Layout.preferredHeight: width*9/16
+                    color: "black"
+                    ShaderEffectSource {
+                        anchors.centerIn: parent
+                        sourceItem: calibrationPopup.visible ? raw : null
+                        sourceRect: Qt.rect(cropOutline.x,cropOutline.y,cropOutline.width,cropOutline.height)
+                        readonly property real ratio: calibrationPopup.box.width/calibrationPopup.box.height
+                        width: Math.min(parent.width,parent.height*ratio)
+                        height: width/ratio
+                        live: true
+                        smooth: true
+                    }
+                }
+                GridLayout {
+                    columns: 3
+                    columnSpacing: 8
+                    rowSpacing: 4
+                    Layout.fillWidth: true
+                    Repeater {
+                        model: ["Left","Top","Right","Bottom","Output width","Output height"]
+                        ColumnLayout {
+                            required property int index
+                            required property string modelData
+                            id: entry
+                            spacing: 2
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            Layout.minimumWidth: 0
+                            Detail { text: entry.modelData; font.pixelSize: 12 }
+                            FormField {
+                                Layout.minimumWidth: 0
+                                implicitHeight: 30
+                                Accessible.name: entry.modelData+" in pixels"
+                                validator: IntValidator { bottom: 0; top: 8192 }
+                                text: String(calibrationPopup.values[entry.index])
+                                selectByMouse: true
+                                function commitValue() {
+                                    if (acceptableInput) calibrationPopup.enterValue(entry.index,Number(text))
+                                    text = Qt.binding(() => String(calibrationPopup.values[entry.index]))
+                                }
+                                onEditingFinished: commitValue()
+                                onActiveFocusChanged: if (!activeFocus && calibrationPopup.visible) commitValue()
+                            }
+                        }
+                    }
+                }
+            }
+            RowLayout {
+                SettingSwitch {
+                    text: "Unlock Aspect Ratio"
+                    checked: calibrationPopup.free
+                    onToggled: {
+                        calibrationPopup.free = checked
+                        if (!checked) calibrationPopup.resizeBox(calibrationPopup.box,1,0,0,0)
+                    }
+                }
+                Action { text: "Fit 16:9"; onClicked: { calibrationPopup.free = false; calibrationPopup.fitFrame() } }
+            }
+            Detail {
+                Layout.fillWidth: true
+                text: "Drag edges or enter source pixels. Applying or resetting clears the active shot and subject lock."
+            }
+            RowLayout {
+                Action {
+                    text: "Reset to source"
+                    available: raw.live
+                    onClicked: {
+                        cameraInput.applyCalibration(0,0,0,0,false)
+                        calibrationPopup.close()
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                Action { text: "Cancel"; onClicked: calibrationPopup.close() }
+                Action {
+                    text: "Apply & Save"
+                    tone: "primary"
+                    available: raw.live
+                    onClicked: {
+                        const b = calibrationPopup.box
+                        cameraInput.applyCalibration(b.x,b.y,b.width,b.height,calibrationPopup.free)
+                        calibrationPopup.close()
+                    }
+                }
             }
         }
     }
@@ -662,7 +913,7 @@ Window {
                                 spacing: 13
                                 RowLayout {
                                     Layout.fillWidth: true
-                                    Heading { text: cameraInput.editingZone ? "Edit stage zone" : cameraInput.picking ? "Select subject" : "Output preview"; Layout.fillWidth: true }
+                                    Heading { text: cameraInput.editingFraming ? "Edit framing area" : cameraInput.editingZone ? "Edit stage zone" : cameraInput.picking ? "Select subject" : "Output preview"; Layout.fillWidth: true }
                                     StatusPill {
                                         label: studio.fullPreview ? "Local full-frame preview"
                                                : monitor.live ? (cameraInput.active ? "Live" : "Test pattern") : "Standby"
@@ -701,7 +952,7 @@ Window {
                                             model: cameraInput.subjectCapacity
                                             SubjectBox {
                                                 required property int index
-                                                detection: !cameraInput.editingZone && cameraInput.active && cameraInput.tracking &&
+                                                detection: !cameraInput.editingZone && !cameraInput.editingFraming && cameraInput.active && cameraInput.tracking &&
                                                            (cameraInput.picking ? selectionMonitor.live : monitor.live)
                                                            ? (cameraInput.boxes[index] || null) : null
                                                 enabled: !cameraInput.selectionPending
@@ -943,6 +1194,14 @@ Window {
                                 currentIndex: Math.max(0, model.findIndex(mode => mode.id === cameraInput.mode))
                                 enabled: cameraInput.active
                                 onActivated: cameraInput.selectMode(currentValue)
+                            }
+                            Action {
+                                Layout.fillWidth: true
+                                text: cameraInput.calibration.width ? "Capture Calibration · "+cameraInput.calibration.width+" × "+cameraInput.calibration.height : "Capture Calibration…"
+                                available: studio.directorReady && !studio.fullPreview && !cameraInput.selectionPending &&
+                                           cameraInput.captureWidth >= 64 && cameraInput.captureHeight >= 36
+                                disabledReason: studio.fullPreview ? "Finish the current selection first." : studio.liveVideoHint
+                                onClicked: calibrationPopup.open()
                             }
                             SettingSwitch {
                                 text: "Auto reconnect"
