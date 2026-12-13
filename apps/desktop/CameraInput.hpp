@@ -16,6 +16,9 @@
 
 class CameraInput final : public QObject {
     Q_OBJECT
+    Q_PROPERTY(int captureWidth READ captureWidth NOTIFY changed)
+    Q_PROPERTY(int captureHeight READ captureHeight NOTIFY changed)
+    Q_PROPERTY(QVariantMap calibration READ calibration NOTIFY changed)
     Q_PROPERTY(QVariantList devices READ devices NOTIFY changed)
     Q_PROPERTY(QStringList audioInputs READ audioInputs NOTIFY changed)
     Q_PROPERTY(QVariantList modes READ modes NOTIFY changed)
@@ -50,6 +53,12 @@ class CameraInput final : public QObject {
     Q_PROPERTY(QString syncStatus READ syncStatus NOTIFY audioSyncChanged)
     Q_PROPERTY(QVariantMap videoQuality READ videoQuality NOTIFY videoQualityChanged)
 public:
+    int captureWidth() const { return captureWidth_; }
+    int captureHeight() const { return captureHeight_; }
+    QVariantMap calibration() const;
+    Q_INVOKABLE void previewCapture(bool enabled);
+    Q_INVOKABLE void applyCalibration(int x, int y, int width, int height, bool unlocked);
+
     enum class Startup { Normal, Disabled, Temporary };
     explicit CameraInput(Startup startup, QObject* parent = nullptr, QString helper = {});
     ~CameraInput();
@@ -123,6 +132,11 @@ signals:
     void audioClapFound(int milliseconds);
     void videoQualityChanged();
 private:
+    int captureWidth_=0, captureHeight_=0;
+    bool previewCapture_=false;
+    QJsonObject calibrations_;
+    QString captureKey() const;
+
     static DWORD CALLBACK notification(HCMNOTIFICATION,void*,CM_NOTIFY_ACTION,PCM_NOTIFY_EVENT_DATA,DWORD);
     static ULONG CALLBACK powerNotification(void*,ULONG,void*);
     void start();
