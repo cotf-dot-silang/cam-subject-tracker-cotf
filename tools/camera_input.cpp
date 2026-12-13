@@ -7,6 +7,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QImage>
+#include <QFile>
+#include <memory>
 #include <QPainter>
 #include <windows.h>
 #include <mfapi.h>
@@ -237,7 +239,11 @@ void run(const QStringList& args) {
     cst::Frame frame(cst::Pixels);
     PickerPreview picker(args[3]);
     QImage top(w,h,QImage::Format_RGB32);
-    cst::CameraTracking tracking(args.value(7));
+    const auto controlsPath=args.value(7);
+    const auto resolution=QString::number(top.width())+"x"+QString::number(top.height());
+    auto tracking=std::make_unique<cst::CameraTracking>(controlsPath);
+    QRect viewport=top.rect();
+    bool rawPreview=false;
     cst::VideoQualityFilter quality;
     unsigned frames{};
     for (;;) {
@@ -263,18 +269,45 @@ void run(const QStringList& args) {
         }
         for (UINT32 y=0;y<h;++y) std::memcpy(top.scanLine(y),raw+static_cast<ptrdiff_t>(y)*pitch,w*4);
         if (twoD) plane->Unlock2D(); else buffer->Unlock();
-        const auto crop=tracking.process(top);
-        if (w==cst::Width && h==cst::Height && crop.size()==QSizeF(top.size())) {
+        // The original stays available exclusively for the local calibration editor.
+        if (frames%5==0 && !controlsPath.isEmpty()) {
+            QFile settings(controlsPath);
+            if (settings.open(QIODevice::ReadOnly)) {
+                const auto data=QJsonDocument::fromJson(settings.readAll()).object();
+                if (data.contains("revision")) {
+                    rawPreview=data["previewCapture"].toBool();
+                    const auto profile=data["captureCalibration"].toObject().value(resolution).toObject();
+                    const int x=profile["x"].toInt(-1), y=profile["y"].toInt(-1);
+                    const int cw=profile["width"].toInt(), ch=profile["height"].toInt();
+                    QRect requested=top.rect();
+                    if (x>=0 && y>=0 && cw>=64 && ch>=36 &&
+                        cw<=top.width()-x && ch<=top.height()-y &&
+                        (profile["unlocked"].toBool() || cw*9==ch*16))
+                        requested=QRect(x,y,cw,ch);
+                    if (requested!=viewport) {
+                        viewport=requested;
+                        // Pending detections and locks use the previous coordinate system.
+                        if (frames) tracking=std::make_unique<cst::CameraTracking>(controlsPath);
+                    }
+                }
+            }
+        }
+        const bool original=viewport==top.rect();
+        const QImage input=original ? top : top.copy(viewport);
+        const auto crop=tracking->process(input);
+        if (original && w==cst::Width && h==cst::Height && crop.size()==QSizeF(top.size())) {
             for (UINT32 y=0;y<h;++y) std::memcpy(frame.data()+(h-1-y)*w,top.constScanLine(y),w*4);
         } else {
             QImage dib(reinterpret_cast<uchar*>(frame.data()),cst::Width,cst::Height,QImage::Format_RGB32);
-            cst::renderCameraFrame(top,crop,dib);
+            cst::renderCameraFrame(input,crop,dib);
         }
-        quality.apply(frame,QSize(cst::Width,cst::Height),crop,tracking.quality());
+        quality.apply(frame,QSize(cst::Width,cst::Height),crop,tracking->quality());
         if (++frames>=3 && output.publish(frame) && (frames==3 || frames%5==0)) {
             // This separate channel is read by the local picker only.
-            picker.send(top,tracking.picking());
-            auto report=tracking.report(crop,top.size(),QSize(cst::Width,cst::Height));
+            picker.send(rawPreview ? top : input,rawPreview || tracking->picking());
+            auto report=tracking->report(crop,input.size(),QSize(cst::Width,cst::Height));
+            report["captureWidth"]=top.width();
+            report["captureHeight"]=top.height();
             report["frames"]=int(frames);
             report["timestamp"]=double(timestamp);
             send(report);
